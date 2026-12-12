@@ -36,3 +36,11 @@ def test_zufalls_latte_wie_engine():
     # Werte aus der Engine (Session 002): N 4274, 997 Tage → 1,84; 496 Tage → 2,60
     assert abs(lesen.zufalls_latte_jahr(4274, 997) - 1.835) < 0.01
     assert abs(lesen.zufalls_latte_jahr(4274, 496) - 2.603) < 0.01
+
+
+def test_session_berichte(tmp_path):
+    root = _ablage(tmp_path)
+    (root / "sessions" / "S009" / "session_bericht.json").write_text(json.dumps({
+        "session": "S009", "datum": "2026-12-12", "tests": []}))
+    b = lesen.session_berichte(root)
+    assert len(b) == 1 and b[0]["session"] == "S009"

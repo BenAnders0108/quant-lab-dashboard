@@ -141,3 +141,13 @@ def parameter_spalten(df: pd.DataFrame) -> pd.DataFrame:
         return df
     p = pd.json_normalize(df["parameter"].map(json.loads)).set_index(df.index)
     return pd.concat([df.drop(columns="parameter"), p], axis=1)
+
+
+def session_berichte(root: Path) -> list[dict]:
+    """sessions/<Session>/session_bericht.json, neueste Session zuerst."""
+    erg = []
+    for p in sorted((root / "sessions").glob("*/session_bericht.json"), reverse=True):
+        d = _json(p)
+        if d:
+            erg.append(d)
+    return erg

@@ -1,0 +1,7 @@
+streamlit>=1.40
+pandas>=2.0
+pyarrow>=14
+numpy>=1.26
+plotly>=5.24
+google-api-python-client>=2.100
+google-auth>=2.23

@@ -26,6 +26,15 @@ dienstkonto = '''
 '''
 ```
 
+Passwortschutz (nötig, wenn die App öffentlich ist):
+
+```toml
+[zugang]
+passwort = "<langes, eigenes Passwort>"
+```
+
+Ohne richtiges Passwort lädt die App nichts aus Drive.
+
 Das Dienstkonto bekommt in Drive nur Lesezugriff („Betrachter“) auf die Ordner `register` und
 `sessions`, nicht auf `holdout`. Die Ablage wird alle 10 Minuten neu gelesen.
 

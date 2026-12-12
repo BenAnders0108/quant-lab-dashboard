@@ -5,6 +5,7 @@ Start lokal:  QUANTLAB_ABLAGE=/pfad/zur/ablage streamlit run app.py
 """
 from __future__ import annotations
 
+import hmac
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,36 @@ import streamlit as st
 from dashboard import grafik, lesen, quelle
 
 st.set_page_config(page_title="Quant-Lab", page_icon="📈", layout="wide")
+
+
+def _secret(bereich: str, schluessel: str):
+    try:
+        return (st.secrets.get(bereich) or {}).get(schluessel)
+    except Exception:                     # keine secrets.toml (lokal)
+        return None
+
+
+def zugang_pruefen():
+    """Passwortschutz: Ist in den Secrets [zugang] passwort gesetzt, lädt das Dashboard erst nach
+    richtiger Eingabe irgendetwas aus Drive. Ohne gesetztes Passwort (lokal) offen."""
+    passwort = _secret("zugang", "passwort")
+    if not passwort and _secret("drive", "register_id"):
+        st.error("Drive ist eingerichtet, aber in den Secrets fehlt [zugang] passwort. "
+                 "Ohne Passwort lädt das Dashboard nichts.")
+        st.stop()
+    if not passwort or st.session_state.get("zugang_ok"):
+        return
+    st.title("Quant-Lab")
+    eingabe = st.text_input("Passwort", type="password")
+    if eingabe:
+        if hmac.compare_digest(eingabe.encode(), str(passwort).encode()):
+            st.session_state["zugang_ok"] = True
+            st.rerun()
+        st.error("Passwort falsch.")
+    st.stop()
+
+
+zugang_pruefen()
 
 
 @st.cache_resource(ttl=600, show_spinner="Lade Ablage aus Drive …")

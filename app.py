@@ -201,6 +201,28 @@ def seite_test():
                    .replace(".", ",")
                    + f" · Siegerwechsel {rob.get('sieger_wechsel', '–')}")
 
+    tr = lesen.tabelle(wahl.ordner, "trades.parquet")
+    if not tr.empty:
+        st.subheader("Trades der gewerteten Testjahre")
+        tr["jahr"] = pd.to_datetime(tr.handelstag).dt.year
+        spalten = st.columns(len(z["maerkte"]))
+        for sp, (m, e) in zip(spalten, z["maerkte"].items()):
+            t = tr[(tr.markt == m) & tr.jahr.isin(e.get("testjahre", []))]
+            if t.empty:
+                sp.caption(f"{m}: keine Trades in den gewerteten Jahren.")
+                continue
+            sp.plotly_chart(grafik.histogramm(
+                t.r_netto, f"{m}: Ergebnis je Trade ({len(t)} Trades)", "R netto",
+                farbe=grafik.MARKT_FARBE.get(m, "#257de0"), linie=float(t.r_netto.mean()),
+                linie_text=f"Ø {t.r_netto.mean():+.2f} R".replace(".", ",")), width="stretch")
+            gruende = (t.ausstiegsgrund.value_counts().rename_axis("Ausstieg")
+                       .reset_index(name="Trades"))
+            gruende["Ø R netto"] = gruende.Ausstieg.map(
+                t.groupby("ausstiegsgrund").r_netto.mean()).round(3)
+            sp.dataframe(gruende, hide_index=True, width="stretch")
+        with st.expander("Alle Trades (alle Walk-Forward-Testjahre)"):
+            st.dataframe(tr, hide_index=True, width="stretch")
+
     st.subheader("Walk-Forward")
     st.dataframe(lesen.tabelle(wahl.ordner, "walkforward.csv"), hide_index=True,
                  width="stretch")
@@ -227,6 +249,16 @@ def seite_screening():
     k[0].metric("Reihen", _zahl(len(vf)))
     k[1].metric("Vorfilter bestanden", _zahl(vf.vorfilter.sum()))
     k[2].metric("Treffer", _zahl(vf.treffer.sum()))
+    stufen = [("Kombinationen × Märkte", len(vf)), ("Vorfilter bestanden", int(vf.vorfilter.sum())),
+              ("Treffer (beste 5)", int(vf.treffer.sum()))]
+    if wahl.bestaetigung:
+        f = wahl.bestaetigung.get("freigabe_ben", {})
+        erg = wahl.bestaetigung.get("ergebnis", [])
+        stufen += [("Begründung von Ben freigegeben", len(f.get("freigegeben", []))),
+                   ("Auf 2023–2024 bestätigt", sum(bool(r.get("bestaetigt")) for r in erg))]
+    st.plotly_chart(grafik.trichter(stufen, "Weg der Ideen"), width="stretch")
+    st.caption("Bestätigte Treffer laufen danach als eigener Test mit Registrierung weiter "
+               "(Seite „Test“). Achse logarithmisch.")
     maerkte = st.multiselect("Markt", sorted(vf.markt.unique()), default=sorted(vf.markt.unique()))
     st.plotly_chart(grafik.screening_streuung(vf[vf.markt.isin(maerkte)]),
                     width="stretch")
@@ -252,6 +284,40 @@ def seite_register():
         return
     je = VERSUCHE.groupby(["session", "test_id"]).size().rename("Varianten").reset_index()
     st.dataframe(je, hide_index=True, width="stretch")
+    st.subheader("Sharpe Ratio aller Versuche")
+    st.caption("Jahres-Sharpe je Variante und Markt im jeweiligen Zeitraum laut Register "
+               "(Screenings: nur Screening-Fenster). Die gestrichelte Linie ist die heutige "
+               "Zufalls-Latte für die typische Zahl an Tagen der Session: So gut wäre das beste "
+               "von N Ergebnissen ohne jede Edge.")
+    v = lesen.letzte_versuchszahl(TESTS) or {}
+    n_eff = v.get("fuer_dsr", 2)
+    reg = VERSUCHE.copy()
+    reg["latte_heute"] = [lesen.zufalls_latte_jahr(n_eff, int(t)) if t and t > 1 else np.nan
+                          for t in reg.n_tage.fillna(0)]
+    reg["ueber_latte"] = reg.sharpe_tag > reg.latte_heute
+    sp = st.columns(reg.session.nunique())
+    farben = ["#257de0", "#f47230", "#00b894"]
+    for i, (sess, g) in enumerate(reg.groupby("session")):
+        werte = g.sharpe_tag.dropna()
+        latte = float(g.latte_heute.median()) if g.latte_heute.notna().any() else None
+        sp[i].plotly_chart(grafik.histogramm(
+            werte, f"Session {sess[1:]} ({len(werte):,} Reihen)".replace(",", "."),
+            "Sharpe pro Jahr", farbe=farben[i % 3], linie=latte,
+            linie_text=None if latte is None else f"Latte {latte:.2f}".replace(".", ",")),
+            width="stretch")
+    anzahl = int(reg.ueber_latte.sum())
+    st.caption(f"Über ihrer heutigen Latte (N = {n_eff:,.0f}) liegen {anzahl} von "
+               f"{reg.sharpe_tag.notna().sum():,} Reihen. Die Latte gilt für die beste von N "
+               "Strategien; einzelne Werte darüber sind ein Hinweis, kein Beleg."
+               .replace(",", "."))
+    st.subheader("Die 20 höchsten Sharpe-Werte")
+    top = reg.nlargest(20, "sharpe_tag")[["varianten_id", "markt", "zeitraum_start",
+                                          "zeitraum_ende", "trades", "expectancy_netto_r",
+                                          "sharpe_tag", "latte_heute", "ueber_latte",
+                                          "parameter"]]
+    st.dataframe(lesen.parameter_spalten(top), hide_index=True, width="stretch")
+
+    st.subheader("Alle Versuche")
     filt = st.selectbox("Test", ["alle"] + sorted(VERSUCHE.test_id.unique()))
     d = VERSUCHE if filt == "alle" else VERSUCHE[VERSUCHE.test_id == filt]
     st.dataframe(d.drop(columns=["git_commit"], errors="ignore"), hide_index=True,

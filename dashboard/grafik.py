@@ -129,3 +129,31 @@ def zufalls_latte(kurven: dict[str, pd.DataFrame], aktuell: float | None) -> go.
             y="Sharpe pro Jahr", x="Effektive Zahl der Versuche (log)", hoehe=340)
     fig.update_xaxes(type="log")
     return fig
+
+
+def trichter(stufen: list[tuple[str, int]], titel: str) -> go.Figure:
+    """Stufen von oben nach unten; eine Reihe, daher keine Legende, Werte direkt beschriftet."""
+    namen = [s for s, _ in stufen][::-1]
+    werte = [n for _, n in stufen][::-1]
+    fig = go.Figure(go.Bar(x=werte, y=namen, orientation="h", marker=dict(color="#257de0"),
+                           text=[f"{w:,}".replace(",", ".") for w in werte],
+                           textposition="outside", textfont=dict(color=TEXT), cliponaxis=False,
+                           hovertemplate="%{y}: %{x:,}<extra></extra>"))
+    _layout(fig, titel, hoehe=60 + 44 * len(stufen))
+    fig.update_xaxes(type="log", showgrid=False, showticklabels=False, title="")
+    fig.update_yaxes(gridcolor="rgba(0,0,0,0)", zeroline=False)
+    fig.update_layout(showlegend=False, margin=dict(l=8, r=60, t=44, b=8))
+    return fig
+
+
+def histogramm(werte: pd.Series, titel: str, x: str, farbe: str = "#257de0",
+               linie: float | None = None, linie_text: str = "", hoehe: int = 280) -> go.Figure:
+    fig = go.Figure(go.Histogram(x=werte, nbinsx=40, marker=dict(color=farbe,
+                                 line=dict(color="white", width=1)),
+                                 hovertemplate="%{x}<br>%{y} Stück<extra></extra>"))
+    if linie is not None:
+        fig.add_vline(x=linie, line=dict(color=TEXT_2, width=1, dash="dot"),
+                      annotation_text=linie_text, annotation_font_color=TEXT_2)
+    _layout(fig, titel, y="Anzahl", x=x, hoehe=hoehe)
+    fig.update_layout(showlegend=False, bargap=0.05)
+    return fig

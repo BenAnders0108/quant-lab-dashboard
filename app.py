@@ -298,6 +298,34 @@ def seite_screening():
                      width="stretch")
 
 
+@st.cache_data(ttl=600)
+def _berichte(root: str):
+    return lesen.session_berichte(Path(root))
+
+
+def seite_sessions():
+    st.title("Sessions")
+    berichte = _berichte(str(ROOT))
+    if not berichte:
+        st.info("Noch keine Session-Berichte.")
+        return
+    wahl = st.selectbox("Session", berichte, format_func=lambda b: f"{b['session']} · {b['datum']}")
+    st.caption(f"Regelstand {wahl.get('regelstand')} · {wahl.get('datum')}")
+    st.markdown(wahl.get("zusammenfassung", ""))
+    st.subheader("Tests")
+    for t in wahl.get("tests", []):
+        with st.container(border=True):
+            st.markdown(f"**{t['test_id']} · {t['titel']}** — {t['urteil']}")
+            st.markdown(t.get("kurz", ""))
+    spalten = st.columns(3)
+    for sp, (titel, schluessel) in zip(spalten, [("Entscheidungen", "entscheidungen"),
+                                                  ("Learnings", "learnings"),
+                                                  ("Offene Punkte", "offene_punkte")]):
+        sp.subheader(titel)
+        eintraege = wahl.get(schluessel, [])
+        sp.markdown("\n".join(f"- {e}" for e in eintraege) if eintraege else "–")
+
+
 def seite_register():
     st.title("Versuchs-Register")
     st.caption("Jede gerechnete Variante, auch jede verworfene. Grundlage der DSR.")
@@ -615,6 +643,7 @@ def _forward(K):
 
 
 nav = st.navigation([st.Page(seite_uebersicht, title="Übersicht", default=True),
+                     st.Page(seite_sessions, title="Sessions", url_path="sessions"),
                      st.Page(seite_test, title="Test", url_path="test"),
                      st.Page(seite_screening, title="Screening", url_path="screening"),
                      st.Page(seite_register, title="Register", url_path="register"),

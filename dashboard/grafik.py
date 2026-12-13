@@ -157,3 +157,110 @@ def histogramm(werte: pd.Series, titel: str, x: str, farbe: str = "#257de0",
     _layout(fig, titel, y="Anzahl", x=x, hoehe=hoehe)
     fig.update_layout(showlegend=False, bargap=0.05)
     return fig
+
+
+# ----------------------------------------------------------------------------- Kandidaten
+HOLDOUT_GRAU = "#e4e4e4"
+PORTFOLIO = "#257de0"
+ROT = "#d64545"
+
+
+def _holdout_band(fig: go.Figure, start, ende, zeile: int | None = None, text: bool = True):
+    """Graue Fläche über dem Holdout, der bei der Auswahl genutzt wurde."""
+    if ende is None or start is None or ende <= start:
+        return
+    kw = dict(x0=start, x1=ende, fillcolor=HOLDOUT_GRAU, opacity=0.7, line_width=0,
+              layer="below")
+    if zeile is not None:
+        kw.update(row=zeile, col=1)
+    if text:
+        kw.update(annotation_text="Holdout, in der Auswahl genutzt",
+                  annotation_position="top right", annotation_font_color=TEXT_2,
+                  annotation_font_size=11)
+    fig.add_vrect(**kw)
+
+
+def portfolio_kurve(tage: pd.DataFrame, holdout_start, titel: str = "") -> go.Figure:
+    """Kapitalkurve (oben) und Rückgang vom Hoch (unten). tage: datum, kum, rueckgang."""
+    from plotly.subplots import make_subplots
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.68, 0.32],
+                        vertical_spacing=0.06)
+    ende = tage.datum.max() if len(tage) else None
+    _holdout_band(fig, holdout_start, ende, zeile=1)
+    _holdout_band(fig, holdout_start, ende, zeile=2, text=False)
+    fig.add_trace(go.Scatter(x=tage.datum, y=tage.kum, mode="lines", name="Kapitalkurve",
+                             line=dict(width=2, color=PORTFOLIO),
+                             hovertemplate="%{x|%d.%m.%Y}<br>%{y:+.1f} R<extra></extra>"),
+                  row=1, col=1)
+    fig.add_trace(go.Scatter(x=tage.datum, y=tage.rueckgang, mode="lines", name="Rückgang",
+                             line=dict(width=1.5, color=ROT), fill="tozeroy",
+                             fillcolor="rgba(214,69,69,0.15)",
+                             hovertemplate="%{x|%d.%m.%Y}<br>%{y:.1f} R vom Hoch<extra></extra>"),
+                  row=2, col=1)
+    _layout(fig, titel, hoehe=440)
+    fig.update_yaxes(title="R kumuliert", row=1, col=1)
+    fig.update_yaxes(title="Rückgang R", row=2, col=1)
+    fig.update_layout(showlegend=False, hovermode="x unified")
+    if len(tage):
+        fig.update_xaxes(range=[tage.datum.min(), tage.datum.max()])
+    return fig
+
+
+def sparkline(kurve: pd.DataFrame, farbe: str = PORTFOLIO, holdout_start=None) -> go.Figure:
+    """Kleine Kapitalkurve einer Strategie ohne Achsen. kurve: datum, kum."""
+    fig = go.Figure()
+    if holdout_start is not None and len(kurve):
+        fig.add_vrect(x0=holdout_start, x1=kurve.datum.max(), fillcolor=HOLDOUT_GRAU,
+                      opacity=0.7, line_width=0, layer="below")
+    fig.add_trace(go.Scatter(x=kurve.datum, y=kurve.kum, mode="lines",
+                             line=dict(width=1.6, color=farbe),
+                             hovertemplate="%{x|%d.%m.%Y}<br>%{y:+.1f} R<extra></extra>"))
+    fig.update_layout(height=80, margin=dict(l=0, r=0, t=4, b=0), showlegend=False,
+                      paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+                      hoverlabel=dict(bgcolor="white", font=dict(color=TEXT)))
+    fig.update_xaxes(visible=False)
+    fig.update_yaxes(visible=False, zeroline=True, zerolinecolor="#cfcfcf")
+    return fig
+
+
+def korrelation(matrix: pd.DataFrame, titel: str = "") -> go.Figure:
+    """Korrelationsmatrix als Heatmap, Werte in den Zellen."""
+    namen = list(matrix.columns)
+    fig = go.Figure(go.Heatmap(
+        z=matrix.to_numpy(), x=namen, y=namen, zmin=-1, zmax=1,
+        colorscale=[[0, "#d64545"], [0.5, "#ffffff"], [1, "#257de0"]],
+        text=matrix.to_numpy(), texttemplate="%{text:.2f}", textfont=dict(size=10),
+        showscale=False, xgap=1, ygap=1,
+        hovertemplate="%{y} / %{x}: %{z:.2f}<extra></extra>"))
+    _layout(fig, titel, hoehe=120 + 34 * len(namen))
+    fig.update_xaxes(tickangle=-45, side="bottom", showgrid=False)
+    fig.update_yaxes(autorange="reversed", showgrid=False, zeroline=False)
+    return fig
+
+
+def forward_band(band: pd.DataFrame, verlauf: pd.DataFrame | None,
+                 abbruch_ab: int = 60) -> go.Figure:
+    """Erwartungsband (p01/p05/p50/p95 der Summe R nach n Trades) und tatsächlicher Verlauf.
+    verlauf: n, summe_r (kumuliert je Forward-Trade)."""
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(x=band.n, y=band.p95, mode="lines", line=dict(width=0),
+                             hoverinfo="skip", showlegend=False))
+    fig.add_trace(go.Scatter(x=band.n, y=band.p05, mode="lines", line=dict(width=0),
+                             fill="tonexty", fillcolor="rgba(37,125,224,0.12)",
+                             name="Band 5–95 %", hoverinfo="skip"))
+    fig.add_trace(go.Scatter(x=band.n, y=band.p50, mode="lines", name="Erwartung (Median)",
+                             line=dict(width=1.5, color=PORTFOLIO, dash="dot"),
+                             hovertemplate="%{x} Trades: %{y:+.1f} R<extra>Median</extra>"))
+    ab = band[band.n >= abbruch_ab]
+    fig.add_trace(go.Scatter(x=ab.n, y=ab.p01, mode="lines", name="Abbruchgrenze (1 %)",
+                             line=dict(width=1.5, color=ROT, dash="dash"),
+                             hovertemplate="%{x} Trades: %{y:+.1f} R<extra>Abbruch</extra>"))
+    if verlauf is not None and len(verlauf):
+        fig.add_trace(go.Scatter(x=verlauf.n, y=verlauf.summe_r, mode="lines+markers",
+                                 name="Forward-Test", line=dict(width=2.5, color=TEXT),
+                                 marker=dict(size=4),
+                                 hovertemplate="%{x} Trades: %{y:+.1f} R<extra>Forward</extra>"))
+    _layout(fig, "", y="Summe R", x="Forward-Trades", hoehe=400)
+    fig.update_layout(legend=dict(orientation="h", yanchor="top", y=-0.22, xanchor="left", x=0),
+                      margin=dict(l=8, r=8, t=12, b=40))
+    return fig

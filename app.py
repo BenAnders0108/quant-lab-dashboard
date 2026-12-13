@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 
-from dashboard import grafik, lesen, quelle
+from dashboard import grafik, kandidaten, lesen, quelle
 
 st.set_page_config(page_title="Quant-Lab", page_icon="📈", layout="wide")
 
@@ -84,12 +84,34 @@ def _versuche(root: str):
     return lesen.versuche(Path(root))
 
 
+@st.cache_data(ttl=600)
+def _kandidaten(root: str):
+    return kandidaten.lesen(Path(root))
+
+
 TESTS = _tests(str(ROOT))
 VERSUCHE = _versuche(str(ROOT))
 
 
 def _zahl(x) -> str:
     return f"{x:,.0f}".replace(",", ".")
+
+
+def _de(text: str) -> str:
+    """Zahlformat deutsch: 1,234.5 -> 1.234,5."""
+    return text.translate(str.maketrans(",.", ".,"))
+
+
+def _r(x, stellen: int = 1) -> str:
+    return "–" if x is None or pd.isna(x) else _de(f"{x:+,.{stellen}f}") + " R"
+
+
+def _pz(x) -> str:
+    return "–" if x is None or pd.isna(x) else f"{x * 100:.0f} %"
+
+
+def _n(x, stellen: int = 2) -> str:
+    return "–" if x is None or pd.isna(x) else _de(f"{x:,.{stellen}f}")
 
 
 # ----------------------------------------------------------------------------- Seiten
@@ -324,8 +346,278 @@ def seite_register():
                  width="stretch")
 
 
+# ----------------------------------------------------------------------------- Kandidaten
+EIGENE = "Eigene Auswahl"
+GRUEN, ROT = (0, 163, 108), (214, 69, 69)
+
+
+def _heat(tab: pd.DataFrame, stellen: int = 1, spalten_summe: tuple[str, ...] = ()):
+    """Styler: Zellen grün (positiv) oder rot (negativ), Stärke nach Betrag. Summen-Spalten
+    werden getrennt skaliert und fett gesetzt."""
+    werte = tab.drop(columns=list(spalten_summe), errors="ignore")
+    grenze = float(np.nanmax(np.abs(werte.to_numpy()))) if werte.size else 1.0
+    grenze_s = {c: float(np.nanmax(np.abs(tab[c].to_numpy()))) for c in spalten_summe}
+
+    def farbe(v, g):
+        if pd.isna(v) or not g:
+            return ""
+        a = min(abs(v) / g, 1.0) * 0.75 + 0.05
+        r, gr, b = GRUEN if v > 0 else ROT
+        return f"background-color: rgba({r},{gr},{b},{a:.2f}); color: #191919"
+
+    st_ = tab.style.format(lambda v: "" if pd.isna(v) else _de(f"{v:+,.{stellen}f}"), na_rep="")
+    st_ = st_.map(lambda v: farbe(v, grenze), subset=list(werte.columns))
+    for c in spalten_summe:
+        st_ = st_.map(lambda v, g=grenze_s[c]: farbe(v, g) + "; font-weight: 600", subset=[c])
+    return st_
+
+
+def _kachel(titel: str, wert: str, hilfe: str | None = None):
+    """Kennzahl-Kachel; in einer waagrechten Reihe brechen sie am Handy auf zwei je Zeile um."""
+    st.metric(titel, wert, help=hilfe, border=True, width=165)
+
+
+def _richtung(anteil_long: float) -> str:
+    return "nur Long" if anteil_long == 1 else ("nur Short" if anteil_long == 0
+                                                 else "Long und Short")
+
+
+def seite_kandidaten():
+    st.title("Kandidaten und Portfolios")
+    K = _kandidaten(str(ROOT))
+    if K is None:
+        st.info("Keine Kandidaten-Dateien in der Ablage (sessions/…/kandidaten_trades.json).")
+        return
+    start = K.forward_start
+    tr_rs, ht_rs = K.rueckschau()
+    letzter = ht_rs.datum.max()
+    st.warning(
+        f"**Rückschau, keine Prognose.** Die Kandidaten stammen aus Session 004: aus über "
+        f"100.000 getesteten Varianten die, die 2019–2024 **und im Holdout 2025–2026** mindestens "
+        f"+0,10 R je Trade hatten; davon die besten nach t-Wert, eine je Idee, Korrelation unter "
+        f"0,5. Sie wurden also auch im Holdout ausgewählt. Alle Zahlen bis "
+        f"{letzter:%d.%m.%Y} sind Rückschau und sehen deshalb gut aus. Ob ein Vorteil echt ist, "
+        f"zeigt erst der Forward-Test"
+        + (f" ab {start:%d.%m.%Y}" if start is not None else "") + " (unten).")
+
+    js = kandidaten.je_strategie(tr_rs, ht_rs)
+    strategien = [s for s in K.strategien if s in js.index]
+    vordef = kandidaten.vordefinierte(K, js)
+    forward_name = next(iter(vordef))
+
+    # Auswahl: Liste und Häkchen halten sich gegenseitig auf Stand
+    def _setze_haken():
+        wahl = st.session_state["kp_portfolio"]
+        if wahl in vordef:
+            for s in strategien:
+                st.session_state[f"kp_{s}"] = s in vordef[wahl]
+
+    def _setze_liste():
+        an = {s for s in strategien if st.session_state.get(f"kp_{s}")}
+        st.session_state["kp_portfolio"] = next(
+            (n for n, m in vordef.items() if set(m) == an), EIGENE)
+
+    if "kp_portfolio" not in st.session_state:
+        st.session_state["kp_portfolio"] = forward_name
+        _setze_haken()
+    for s in strategien:
+        st.session_state.setdefault(f"kp_{s}", s in vordef[forward_name])
+
+    # 1. Portfolio wählen ---------------------------------------------------------------
+    st.header("1. Portfolio wählen")
+    st.selectbox("Portfolio", list(vordef) + [EIGENE], key="kp_portfolio",
+                 on_change=_setze_haken,
+                 help="Häkchen bei den Kandidaten unten ändern die Auswahl; passt sie zu keinem "
+                      "vordefinierten Portfolio, steht hier „Eigene Auswahl“.")
+    gewaehlt = [s for s in strategien if st.session_state.get(f"kp_{s}")]
+    name = st.session_state["kp_portfolio"]
+    st.caption("Nur „Alle 10“ ist eingefroren und läuft im Forward-Test. Alle anderen Portfolios "
+               "sind nachträgliche Gedankenspiele auf denselben Rückschau-Daten.")
+
+    portfolios = dict(vordef)
+    if name == EIGENE:
+        portfolios[EIGENE] = gewaehlt
+    zeilen = []
+    for n, mitglieder in portfolios.items():
+        if not mitglieder:
+            continue
+        kz = kandidaten.kennzahlen(tr_rs[tr_rs.strategie.isin(mitglieder)], ht_rs)
+        zeilen.append({"Portfolio": ("▶ " if n == name else "") + n,
+                       "Forward-Test": "ja" if n == forward_name and start is not None
+                       else "nein",
+                       "Strategien": kz["strategien"], "Trades/Jahr": _zahl(kz["trades_jahr"]),
+                       "Ø R": _r(kz["exp_r"], 3), "R je Jahr": _r(kz["r_jahr"], 0),
+                       "Sharpe": _n(kz["sharpe"]), "Größter Rückgang": _r(kz["max_rueckgang"]),
+                       "Pos. Monate": _pz(kz["pos_monate"]),
+                       "Schlechtester Monat": f"{_r(kz['schlechtester_monat_r'])} "
+                                              f"({kz['schlechtester_monat']})"})
+    st.dataframe(pd.DataFrame(zeilen).set_index("Portfolio"), width="stretch")
+    st.caption(f"Rückschau {ht_rs.datum.min():%d.%m.%Y} bis {letzter:%d.%m.%Y}. Gleiches Risiko "
+               "je Strategie (1 R je Trade), Tagesergebnis = Summe aller Trades des Tages. "
+               "Sharpe aus den Tagesergebnissen aller Handelstage, aufs Jahr gerechnet. "
+               "Häufig/selten und Long/Short werden aus den Trades bestimmt.")
+
+    # 2. Die Kandidaten ----------------------------------------------------------------
+    st.header(f"2. Die {len(strategien)} Kandidaten")
+    st.caption("Häkchen setzt oder nimmt die Strategie ins Portfolio. Alle Intraday ohne "
+               "Übernacht-Position; Stop als Anteil der durchschnittlichen Tagesspanne der "
+               "letzten 14 Handelstage. Linie: kumulierte R 2019 bis "
+               f"{letzter:%d.%m.%Y}, grau der Holdout.")
+    kurven = kandidaten.kurven_je_strategie(tr_rs)
+    for i, s in enumerate(strategien):
+        if i % 2 == 0:                      # zeilenweise, damit die Reihenfolge am Handy stimmt
+            spalten = st.columns(2)
+        titel, regel = kandidaten.BESCHREIBUNG.get(
+            s, (kandidaten.kurz(s), json.dumps((K.einfrierung or {}).get("glieder", {})
+                                                .get(s, {}), ensure_ascii=False)))
+        z = js.loc[s]
+        with spalten[i % 2].container(border=True):
+            st.checkbox(f"**{titel}**", key=f"kp_{s}", on_change=_setze_liste)
+            st.caption(f"{s.split('|')[0]} · {z.markt} · {_richtung(z.anteil_long)}"
+                       + (" · im Forward-Test" if s in K.eingefroren else ""))
+            st.markdown(regel)
+            st.markdown(f"**{_zahl(z.trades_jahr)}** Trades/Jahr · **{_r(z.exp_r, 2)}** Ø · "
+                        f"**{_pz(z.trefferquote)}** Treffer · **{_r(z.summe_r, 0)}** gesamt")
+            st.plotly_chart(grafik.sparkline(kurven[s], holdout_start=kandidaten.HOLDOUT_START),
+                            width="stretch", config={"displayModeBar": False},
+                            key=f"spark_{s}")
+
+    # 3. Auswertung --------------------------------------------------------------------
+    st.header(f"3. Auswertung: {name}")
+    if not gewaehlt:
+        st.info("Keine Strategie ausgewählt.")
+    else:
+        _auswertung(tr_rs[tr_rs.strategie.isin(gewaehlt)], ht_rs, name, forward_name)
+
+    # 4. Forward-Test ------------------------------------------------------------------
+    st.header("4. Forward-Test „Alle 10“")
+    _forward(K)
+
+
+def _auswertung(tr: pd.DataFrame, ht: pd.DataFrame, name: str, forward_name: str):
+    kz = kandidaten.kennzahlen(tr, ht)
+    t = kandidaten.tage(tr, ht)
+    st.caption(f"{kz['strategien']} Strategien · {ht.datum.min():%d.%m.%Y} bis "
+               f"{ht.datum.max():%d.%m.%Y} · Rückschau"
+               + ("" if name == forward_name else " · nicht im Forward-Test"))
+    with st.container(horizontal=True, gap="small"):
+        _kachel("Summe", _r(kz["summe_r"], 0), f"{_zahl(kz['trades'])} Trades")
+        _kachel("Ø je Trade", _r(kz["exp_r"], 3),
+                f"Mit doppelten Kosten: {_r(kz['exp_doppelt'], 3)}")
+        _kachel("Trefferquote", _pz(kz["trefferquote"]))
+        _kachel("Trades je Jahr", _zahl(kz["trades_jahr"]), f"R je Jahr: {_r(kz['r_jahr'], 0)}")
+        _kachel("Sharpe (jährlich)", _n(kz["sharpe"]),
+                "Tages-Sharpe: Mittel / Standardabweichung der Tagesergebnisse × √252, alle Handelstage. "
+                "Rückschau, durch die Auswahl geschönt.")
+        _kachel("Größter Rückgang", _r(kz["max_rueckgang"]), "Vom bisherigen Hoch")
+        _kachel("Positive Monate", _pz(kz["pos_monate"]),
+                f"Längste Minus-Serie: {kz['minus_serie']} Monate")
+        _kachel("Schwächster Monat", _r(kz["schlechtester_monat_r"]))
+    st.caption(f"Schlechtester Monat: {kz['schlechtester_monat']} · Ø mit doppelten Kosten "
+               f"{_r(kz['exp_doppelt'], 3)} · längste Minus-Serie {kz['minus_serie']} Monate")
+
+    st.subheader("Kapitalkurve und Rückgang vom Hoch")
+    st.plotly_chart(grafik.portfolio_kurve(t, kandidaten.HOLDOUT_START), width="stretch")
+    st.caption("Oben die kumulierte Summe je Handelstag, unten der Abstand zum bisherigen Hoch. "
+               "Grau: 2025–2026, der Holdout, der bei der Auswahl genutzt wurde.")
+
+    st.subheader("Monat für Monat")
+    st.dataframe(_heat(kandidaten.monatstabelle(t), 1, ("Jahr",)), width="stretch")
+    st.caption("Summe R je Kalendermonat, rechts die Jahressumme.")
+
+    st.subheader("Jahr für Jahr")
+    jt = kandidaten.jahrestabelle(tr, t)
+    st.dataframe(jt.set_index("Jahr").style.format({
+        "Trades": _zahl, "Ø R": lambda v: _r(v, 3), "Treffer": _pz, "Summe R": lambda v: _r(v),
+        "Sharpe": _n, "Rückgang": lambda v: _r(v), "Pos. Monate": _pz}), width="stretch")
+    st.caption(f"Rückgang = größter Abstand zum Hoch innerhalb des Jahres. "
+               f"{ht.datum.max():%Y} bis {ht.datum.max():%d.%m.}")
+
+    st.subheader("Strategie × Jahr")
+    st.dataframe(_heat(kandidaten.strategie_jahr(tr, t), 1, ("Gesamt",)), width="stretch")
+    st.caption("Summe R je Strategie und Jahr, sortiert nach der Gesamtsumme.")
+
+    links, rechts = st.columns(2)
+    with links:
+        st.subheader("Korrelation der Tagesergebnisse")
+        if tr.strategie.nunique() > 1:
+            m = kandidaten.korrelation(tr, ht)
+            m.index = m.columns = [kandidaten.kurz(s).removesuffix(" NQ") for s in m.columns]
+            st.plotly_chart(grafik.korrelation(m), width="stretch")
+            st.caption("Pearson über alle Handelstage, 0 an Tagen ohne Trade "
+                       "(0 = unabhängig, 1 = gleichlaufend). Ohne Zusatz: NQ.")
+        else:
+            st.caption("Erst ab zwei Strategien.")
+    with rechts:
+        st.subheader("Verteilung der Trade-Ergebnisse")
+        st.plotly_chart(grafik.histogramm(
+            tr.r_netto.clip(-2, 6), f"{_zahl(len(tr))} Trades", "R netto (unter −2 und über 6 "
+            "am Rand gesammelt)", linie=float(tr.r_netto.mean()),
+            linie_text=_de(f"Ø {tr.r_netto.mean():+.2f} R")), width="stretch")
+        st.subheader("Ausstiegsgründe")
+        a = kandidaten.ausstiege(tr)
+        st.dataframe(a.style.format({"Trades": _zahl, "Anteil": _pz,
+                                     "Ø R netto": lambda v: _r(v, 3)}),
+                     hide_index=True, width="stretch")
+
+
+def _forward(K):
+    ein = K.einfrierung
+    if not ein:
+        st.info("Keine forward_einfrierung.json in der Ablage.")
+        return
+    f = kandidaten.forward_stand(K)
+    band = kandidaten.band_tabelle(ein)
+    st.caption(f"{ein.get('name', '')} · eingefroren, gewertet ab {K.forward_start:%d.%m.%Y} · "
+               f"{ein.get('gewichtung', '')} · Prüfsumme der Einfrierung "
+               f"`{str(ein.get('einfrierung_sha256', ''))[:12]}…`")
+    if f["trades"] == 0:
+        st.info(f"Noch keine Forward-Trades in den Daten (letzter Handelstag "
+                f"{K.handelstage.datum.max():%d.%m.%Y}). Sobald kandidaten_trades.json Trades ab "
+                f"dem {K.forward_start:%d.%m.%Y} enthält, erscheinen sie hier, getrennt von der "
+                "Rückschau.")
+    else:
+        art = st.error if f["status"].startswith(("Abbruch", "Entscheidung: verworfen")) else \
+            st.success if f["status"] == "Entscheidung: bestanden" else st.info
+        art(f"**Stand:** {f['status']} · {f['trades']} von {f['entscheidung_bei']} Trades bis "
+            f"zur Entscheidung")
+        b = f["band"]
+        with st.container(horizontal=True, gap="small"):
+            _kachel("Forward-Trades", _zahl(f["trades"]),
+                    f"Letzter Handelstag {f['letzter_tag']:%d.%m.%Y}")
+            _kachel("Summe", _r(f["summe_r"]))
+            _kachel("Ø je Trade", _r(f["exp_r"], 3),
+                    f"Mit doppelten Kosten: {_r(f['exp_doppelt'], 3)}")
+            _kachel("Erwartung", "–" if b is None else _r(b["p50"]),
+                    "Erst ab 20 Trades" if b is None else
+                    f"Median des Bands bei diesem Stand. Band 5–95 %: {_r(b['p05'])} bis "
+                    f"{_r(b['p95'])}; "
+                    f"Abbruchgrenze (1 %): {_r(b['p01'])}")
+    verlauf = None
+    if f["trades"]:
+        verlauf = pd.DataFrame({"n": np.arange(1, f["trades"] + 1),
+                                "summe_r": f["trades_df"].r_netto.cumsum().to_numpy()})
+    if not band.empty:
+        st.plotly_chart(grafik.forward_band(band, verlauf), width="stretch")
+        e = kandidaten.band_bei(band, int(band.n.iloc[-1]))
+        st.caption(f"Erwartungsband: Bootstrap der Rückschau-Trades ({_zahl(10000)} Läufe), Summe "
+                   f"R nach n Forward-Trades. Entscheidung bei {int(band.n.iloc[-1])} Trades: "
+                   f"bestanden ab {_r(e['p05'], 0)} und Ø mit doppelten Kosten über 0. Auch ein "
+                   f"Portfolio ohne Vorteil bestünde mit "
+                   f"{_pz(ein.get('bestehen_ohne_vorteil_bei_entscheidung'))} Wahrscheinlichkeit.")
+    with st.expander("Abbruchregel und eingefrorene Parameter"):
+        st.markdown(ein.get("regel", "").replace("\n  ", " "))
+        st.json(ein.get("glieder", {}), expanded=False)
+    if f["trades"]:
+        with st.expander("Alle Forward-Trades"):
+            st.dataframe(f["trades_df"].assign(datum=f["trades_df"].datum.dt.date),
+                         hide_index=True, width="stretch")
+
+
 nav = st.navigation([st.Page(seite_uebersicht, title="Übersicht", default=True),
                      st.Page(seite_test, title="Test", url_path="test"),
                      st.Page(seite_screening, title="Screening", url_path="screening"),
-                     st.Page(seite_register, title="Register", url_path="register")])
+                     st.Page(seite_register, title="Register", url_path="register"),
+                     st.Page(seite_kandidaten, title="Kandidaten und Portfolios",
+                             url_path="kandidaten")])
 nav.run()
